@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0 the API
 may change in minor releases.
 
+## [0.3.3] - 2026-12-15
+
+### Fixed
+
+- A view that stops reading a dropped routine keeps its grants. The routine's
+  `DROP ... CASCADE` could run before the view's own change, when that change
+  failed at first (its new query reading a routine built later in the run)
+  and was retried. The drop then took the old view along, and the retried
+  `CREATE OR REPLACE VIEW` built a fresh one with no grants, comments or
+  dependent views, which only a second run restored. A routine a live view
+  or materialized view reads is now dropped without `CASCADE`, so it waits
+  until the view has moved off it.
+
 ## [0.3.2] - 2026-11-26
 
 ### Fixed

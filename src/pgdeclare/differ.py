@@ -287,6 +287,7 @@ def compute_diff(
     ) | _drop_now_what_other_drops_need(changes, actual):
         pass
     _hold_revokes_with_their_routine(changes)
+    _drop_routines_views_read_without_cascade(changes, actual)
 
     # Re-apply grants for objects being dropped and recreated.
     #
@@ -2296,6 +2297,36 @@ def _hold_relation_revokes(changes: list[Change], desired: Schema) -> list[Chang
         for c in changes
         if not (isinstance(c, GrantPrivilege) and c.grant.key in folded)
     ]
+
+
+def _drop_routines_views_read_without_cascade(
+    changes: list[Change], actual: Schema
+) -> None:
+    """Drop a routine a live view or materialized view reads without CASCADE.
+
+    The view's own change in this run stops it reading the routine. But the
+    executor retries a statement that fails, so that change may run after
+    the drop: say a replacement that reads a routine built later in the run.
+    With CASCADE the drop would take the old view along, and the retried
+    CREATE OR REPLACE VIEW would then build a fresh one: no ACL, no comments,
+    none of the views that read it. Without CASCADE the drop fails while the
+    old view still reads the routine and is retried once the view has moved
+    off it. A routine a view still reads after the run is a broken schema,
+    which the refused drop then reports instead of hiding. As elsewhere, a
+    name in the query errs towards the safe side.
+    """
+    relations = list(actual.views.values()) + list(actual.materialized_views.values())
+    for c in changes:
+        if not (isinstance(c, DropFunction) and c.cascade):
+            continue
+        readers = sorted(
+            r.qualified_name for r in relations if _mentions(r.definition, c.name)
+        )
+        if readers:
+            c.cascade = False
+            c.description += (
+                f" (no CASCADE: {', '.join(readers)} reads it until its own change)"
+            )
 
 
 def _hold_revokes_with_their_routine(changes: list[Change]) -> None:

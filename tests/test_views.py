@@ -242,3 +242,46 @@ class TestViewReplaceable:
     def test_unknown_columns_do_not(self):
         assert not _view_replaceable(self._v(), self._v("a int"))
         assert not _view_replaceable(self._v("a int"), self._v())
+
+
+READS_OLD_PICK = """
+CREATE FUNCTION old_pick(p int) RETURNS bool LANGUAGE sql STABLE AS $$ SELECT p > 0 $$;
+CREATE VIEW people_set AS SELECT id, name, old_pick(id) AS hit FROM people;
+GRANT SELECT ON people_set TO "ROLE";
+"""
+# The new query reads a routine created in the same run, so its CREATE OR
+# REPLACE VIEW fails at first and is retried after the old routine's drop.
+READS_NEW_PICKS = """
+CREATE FUNCTION new_picks() RETURNS TABLE (id int) LANGUAGE sql STABLE AS $$ SELECT 1 $$;
+CREATE VIEW people_set AS SELECT id, name, id IN (SELECT n.id FROM new_picks() n) AS hit FROM people;
+GRANT SELECT ON people_set TO "ROLE";
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "query",
+    [
+        READS_NEW_PICKS,
+        READS_NEW_PICKS.replace("AS hit FROM people", "AS hit, active FROM people"),
+        READS_NEW_PICKS.replace("SELECT id, name,", "SELECT id, active, name,"),
+    ],
+    ids=["same-columns", "appended-column", "reordered-columns"],
+)
+def test_view_moving_off_a_dropped_routine_keeps_its_grant(env, query):
+    """The old routine's drop never takes the view along.
+
+    With CASCADE it dropped the view still reading it, and the retried
+    replacement built a fresh view with no grant, which only a second run
+    restored.
+    """
+    env.declare(BASE + READS_OLD_PICK + DEPENDENTS)
+    env.apply()
+    env.declare(BASE + query + DEPENDENTS)
+    drop = next(c for c in env.plan_changes() if "old_pick" in c.object_name)
+    assert "CASCADE" not in drop.to_sql()
+    env.apply()
+
+    for v in ("people_set", "people_adder", "people_picker"):
+        assert env.can_select(v)
+    assert env.plan_changes() == []
