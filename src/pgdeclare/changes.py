@@ -840,6 +840,10 @@ class DropFunction(Change):
     # pg_proc.prokind of the routine dropped; DROP FUNCTION refuses a
     # procedure or an aggregate.
     kind: str = "f"
+    # CASCADE takes a trigger on the routine along. Off when a live view
+    # reads the routine: CASCADE would drop that view, and its replacement
+    # would then build a fresh view with no ACL (see the differ).
+    cascade: bool = True
     category: ChangeCategory = ChangeCategory.ONLINE
     description: str = ""
     object_type: str = "FUNCTION"
@@ -851,10 +855,11 @@ class DropFunction(Change):
             self.description = f"Drop {keyword} {self.object_name}"
 
     def to_sql(self) -> str:
-        # Use CASCADE to handle trigger dependencies
+        # CASCADE handles trigger dependencies, unless a view reads the routine.
         keyword = routine_keyword(self.kind)
         args = routine_args_sql(self.kind, self.args)
-        return f"DROP {keyword} IF EXISTS {quote_ident(self.schema)}.{quote_ident(self.name)}({args}) CASCADE;"
+        cascade = " CASCADE" if self.cascade else ""
+        return f"DROP {keyword} IF EXISTS {quote_ident(self.schema)}.{quote_ident(self.name)}({args}){cascade};"
 
 
 @dataclass
